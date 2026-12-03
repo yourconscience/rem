@@ -9,6 +9,6 @@ if [ "${MEMSEARCH_SKIP_CLAUDE_HOOKS:-}" = "1" ]; then
 fi
 
 load_memory_config
-# Recent-session context comes from AgentsView for every harness; the vault
+# Recent-session context comes from Atuin Threads, else AgentsView, for every harness; the vault
 # sessions/ directory is no longer read or written by memory hooks.
 exec python3 "$MEMORY_DIR/hooks/basic-session-start.py"

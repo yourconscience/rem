@@ -4,16 +4,16 @@ Review-first memory for coding agents. rem gives each new agent session a short 
 
 It works beside any config manager and has three parts:
 
-- **A session-start hook.** It injects the head of `MEMORY.md` (at most 4 KB, the current project's group first) and a list of recent sessions from [AgentsView](https://github.com/kenn-io/agentsview): the last 7 days, at most 12, with each session's first request. Anything missing degrades to empty context.
+- **A session-start hook.** It injects the head of `MEMORY.md` (at most 4 KB, the current project's group first) and a list of recent sessions from [Atuin](https://atuin.sh) Threads (`atuin` 18.26 or later), or from [AgentsView](https://github.com/kenn-io/agentsview) when Atuin is missing, fails or has no recent threads: the last 7 days, at most 12, with each session's title or first request. Anything missing degrades to empty context.
 - **`rem`.** Capture a note that is searchable at once, search the vault, dream (read past sessions with a model and write memory pages onto a vault branch for you to review), and migrate an older vault to the current format.
 - **`knowledge-sync`.** Guarded commit, merge and push for a git-backed vault, with a best-effort search reindex.
 
 ## What it does not do
 
-- It does not record sessions. AgentsView indexes each harness's own transcripts, and rem reads them from there.
+- It does not record sessions. Atuin Threads and AgentsView index each harness's own transcripts, and rem reads them from there.
 - It runs no daemon and installs no schedule. Installing copies files. Nothing runs until you register the hook.
 - It never promotes a fact on its own. Notes from `rem add` are searchable but never injected. A dream lands on a branch, and only what you merge reaches `MEMORY.md`, the file that sessions load.
-- The hook never fails a session over a missing piece. Without AgentsView, memsearch or a vault it returns empty context and exits 0.
+- The hook never fails a session over a missing piece. Without Atuin, AgentsView, memsearch or a vault it returns empty context and exits 0.
 
 ## What it writes
 
@@ -174,6 +174,7 @@ More detail: [cmd/rem](cmd/rem/README.md), [cmd/knowledge-sync](cmd/knowledge-sy
 | `REM_AGENTS_MD` | `~/.agents/AGENTS.md` | The instructions file a dream reads and writes patches for |
 | `REM_SYNC_BIN` | `~/.local/bin/knowledge-sync`, else found on `PATH` | The binary `rem sync` runs |
 | `REM_COLLECTION` | `ai` | memsearch collection for `rem search` |
+| `ATUIN_BIN` | found on `PATH` | Tool override |
 | `AGENTSVIEW_BIN` | found on `PATH` | Tool override |
 
 If you move the vault, set `KNOWLEDGE_DIR` in your shell profile so `rem`, the hook and `knowledge-sync` agree.
@@ -182,7 +183,8 @@ If you move the vault, set `KNOWLEDGE_DIR` in your shell profile so `rem`, the h
 
 | Piece | Used for | Without it |
 |---|---|---|
-| AgentsView | Recent sessions in the hook; the transcripts `rem dream --v2` reads | The hook injects only the memory index. `rem dream --v2` stops with an error |
+| Atuin (18.26+) | Recent sessions in the hook; `rem threads-stats` | The hook falls back to AgentsView. `rem threads-stats` stops with an error |
+| AgentsView | Recent sessions in the hook when Atuin has none; the transcripts `rem dream --v2` reads | Without Atuin too, the hook injects only the memory index. `rem dream --v2` stops with an error |
 | memsearch | Semantic search over the vault | `rem search` shows inbox matches only, and fails when there are none. `knowledge-sync` skips the reindex |
 | Claude Code CLI | Runs the dream (`claude -p`) | `rem dream --v2` cannot run |
 

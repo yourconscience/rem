@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""SessionStart context backed by AgentsView.
+"""SessionStart context backed by Atuin Threads, with AgentsView as fallback.
 
-AgentsView indexes every harness's own transcripts (locally and from federated
-remote hosts), so nothing here writes session digests. SessionStart injects a
-compact list of recent sessions read from `agentsview session list --json`.
-When AgentsView is missing or unreachable the hooks degrade to an empty
-context instead of failing the session. No third-party Python dependency.
+Atuin (`atuin threads`, v18.26+) and AgentsView both index every harness's own
+transcripts, so nothing here writes session digests. SessionStart injects a
+compact list of recent threads read from `atuin threads list --style json`,
+and from `agentsview session list --json` when Atuin is missing, fails or has
+no recent threads. When both are missing or unreachable the hooks degrade to
+an empty context instead of failing the session. No third-party Python dependency.
 """
 
 from __future__ import annotations
@@ -17,18 +18,20 @@ import shutil
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
 from safety import knowledge_dir_from_environment, redact_text, truncate_redacted
 
-MAX_CONTEXT_CHARS = 6000
+MAX_CONTEXT_CHARS = 3600
 MEMORY_INDEX_MAX_BYTES = 4096
-RECENT_SINCE = "7d"
-RECENT_LIMIT = 12
-FIRST_MESSAGE_CHARS = 200
+RECENT_DAYS = 7
+RECENT_SINCE = f"{RECENT_DAYS}d"
+RECENT_LIMIT = 10
+FIRST_MESSAGE_CHARS = 120
 AGENTSVIEW_TIMEOUT_SECS = 8
+ATUIN_TIMEOUT_SECS = 5
 LAZY_SYNC_MAX_AGE_SECS = 12 * 3600
 PINS_LIMIT = 10
 PINS_TIMEOUT_SECS = 3
@@ -47,6 +50,10 @@ class HookError(Exception):
 
 class AgentsViewUnavailable(Exception):
     """AgentsView could not answer; the caller degrades to empty context."""
+
+
+class AtuinUnavailable(Exception):
+    """Atuin could not answer; the caller falls back to AgentsView."""
 
 
 def _error(message: str) -> int:
@@ -82,6 +89,15 @@ def context_json(context: str) -> str:
 def agentsview_binary() -> str | None:
     override = os.environ.get("AGENTSVIEW_BIN", "").strip()
     candidates = [override] if override else [shutil.which("agentsview") or "", str(Path.home() / ".local/bin/agentsview"), "/opt/homebrew/bin/agentsview"]
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def atuin_binary() -> str | None:
+    override = os.environ.get("ATUIN_BIN", "").strip()
+    candidates = [override] if override else [shutil.which("atuin") or "", "/opt/homebrew/bin/atuin", str(Path.home() / ".local/bin/atuin")]
     for candidate in candidates:
         if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
@@ -240,6 +256,50 @@ def recent_sessions() -> list[dict[str, Any]]:
     return [dict(session, machine=labels.get(session.get("machine"), session.get("machine"))) for session in sessions if isinstance(session, dict)]
 
 
+def atuin_thread_session(thread: dict[str, Any]) -> dict[str, Any]:
+    """An `atuin threads list` item in the shape format_session reads."""
+    cwd = str(thread.get("cwd") or "")
+    title = str(thread.get("title") or "").strip()
+    preview = str(thread.get("preview") or "").strip()
+    if title and preview and title.casefold() != preview.casefold() and not preview.casefold().startswith(title.casefold()):
+        first_message = f"{title}: {preview}"
+    else:
+        first_message = preview or title or None
+    return {
+        "id": thread.get("session_id") or thread.get("atuin_id"),
+        "agent": thread.get("harness"),
+        "machine": str(thread.get("host") or "")[:8] or None,
+        "project": Path(cwd).name if cwd else None,
+        "cwd": cwd,
+        "started_at": thread.get("started_at"),
+        "ended_at": thread.get("updated_at"),
+        "message_count": thread.get("message_count") or 0,
+        "first_message": first_message,
+    }
+
+
+def recent_atuin_threads() -> list[dict[str, Any]]:
+    binary = atuin_binary()
+    if binary is None:
+        raise AtuinUnavailable("atuin binary not found")
+    since = (datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    command = [binary, "threads", "list", "--style", "json", "--since", since, "--limit", str(RECENT_LIMIT + 1), "--exclude-subagents"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=ATUIN_TIMEOUT_SECS, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AtuinUnavailable(f"atuin threads list failed: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr.strip().splitlines() or ["no stderr"])[0]
+        raise AtuinUnavailable(f"atuin threads list exited {result.returncode}: {detail}")
+    try:
+        threads = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise AtuinUnavailable(f"atuin threads list returned invalid JSON: {exc.msg}") from exc
+    if not isinstance(threads, list):
+        raise AtuinUnavailable("atuin threads list JSON is not an array")
+    return [atuin_thread_session(thread) for thread in threads if isinstance(thread, dict)]
+
+
 def local_time(value: Any) -> str:
     if not isinstance(value, str) or not value:
         return "unknown time"
@@ -261,7 +321,7 @@ def format_session(session: dict[str, Any]) -> str:
         local_time(session.get("ended_at") or session.get("started_at")),
         f"{session.get('agent') or 'unknown'}@{machine}",
         str(session.get("project") or "no project"),
-        f"{session.get('user_message_count', 0)} user msgs",
+        f"{session['user_message_count']} user msgs" if "user_message_count" in session else f"{session.get('message_count', 0)} msgs",
     ]
     outcome = session.get("outcome")
     if outcome and outcome != "unknown":
@@ -274,11 +334,18 @@ def format_session(session: dict[str, Any]) -> str:
     return line
 
 
-def build_context(sessions: list[dict[str, Any]], exclude_id: str | None, max_chars: int = MAX_CONTEXT_CHARS) -> str:
-    header = (
-        f"Recent coding-agent sessions from AgentsView (last {RECENT_SINCE}, newest first, all indexed machines). "
-        "Load details with the agentsview MCP tools or `agentsview session get|messages <id>`.\n"
-    )
+AGENTSVIEW_HEADER = (
+    f"Recent coding-agent sessions from AgentsView (last {RECENT_SINCE}, newest first, all indexed machines). "
+    "Load details with the agentsview MCP tools or `agentsview session get|messages <id>`.\n"
+)
+ATUIN_HEADER = (
+    f"Recent coding-agent threads from Atuin (last {RECENT_SINCE}, newest first, subagents left out). "
+    "Load details with the atuin MCP tools `atuin_threads_search` and `atuin_threads_read`, or `atuin threads show <id>`; "
+    "resume one with `atuin resume <id>`.\n"
+)
+
+
+def build_context(sessions: list[dict[str, Any]], exclude_id: str | None, max_chars: int = MAX_CONTEXT_CHARS, header: str = AGENTSVIEW_HEADER) -> str:
     lines: list[str] = []
     total = len(header)
     for session in sessions:
@@ -384,7 +451,7 @@ def format_pin(pin: dict[str, Any]) -> str:
 
 def build_pins_context(pins: list[dict[str, Any]], exclude_id: str | None, max_chars: int) -> str:
     header = (
-        "Pinned Claude Desktop sessions (all accounts, this Mac and AgentsView remote hosts). "
+        "Pinned Claude Desktop sessions (all accounts, this Mac). "
         "Resume with `claude --resume <cli>` in that cwd on that host; "
         "`ccd-sessions adopt --id <cli>` shows an other-account one in this Desktop account after a restart.\n"
     )
@@ -461,13 +528,47 @@ def memory_index_context(cwd: Any, max_bytes: int = MEMORY_INDEX_MAX_BYTES) -> s
 
 
 def compaction_note(session_id: str) -> str:
-    return (
-        f"This session was just compacted. Its full record stays in AgentsView as session {session_id}. "
+    atuin = atuin_binary() is not None
+    agentsview = agentsview_binary() is not None
+    stores = " and ".join(name for name, present in (("Atuin", atuin), ("AgentsView", agentsview)) if present)
+    ways: list[str] = []
+    if atuin:
+        ways.append(
+            f"atuin MCP `atuin_threads_search` or `atuin_threads_read` for thread {session_id}, "
+            f"or `atuin threads show {session_id} --style json | rg -o '.{{0,200}}<pattern>.{{0,200}}'`"
+        )
+    if agentsview:
+        ways.append(
+            f"agentsview MCP `search_content` with `session_id: {session_id}`, `include_active: true` and `include_one_shot: true`, "
+            f"or `agentsview session export {session_id} | rg -o '.{{0,200}}<pattern>.{{0,200}}'`"
+        )
+    note = (
+        f"This session was just compacted. Its full record stays in {stores} as session {session_id}. "
         "Before guessing a path, error, number or decision from before the summary, search that record: "
-        f"agentsview MCP `search_content` with `session_id: {session_id}`, `include_active: true` and `include_one_shot: true`, "
-        f"or `agentsview session export {session_id} | rg -o '.{{0,200}}<pattern>.{{0,200}}'`. "
-        "If this harness prefixes stored IDs, `search_sessions` with this `session_id` returns the full one."
+        + "; or ".join(ways) + "."
     )
+    if agentsview:
+        note += " If this harness prefixes stored IDs, agentsview `search_sessions` with this `session_id` returns the full one."
+    return note
+
+
+def recent_context(exclude_id: str | None, max_chars: int, agentsview_note: str) -> str:
+    """Recent threads from Atuin, else recent sessions from AgentsView with its staleness note."""
+    try:
+        context = build_context(recent_atuin_threads(), exclude_id, max_chars, ATUIN_HEADER)
+        if context:
+            return context
+        print("rem: atuin has no other recent threads; trying AgentsView", file=sys.stderr)
+    except AtuinUnavailable as exc:
+        print(f"rem: atuin threads skipped: {exc}", file=sys.stderr)
+    try:
+        context = build_context(recent_sessions(), exclude_id, max_chars)
+    except AgentsViewUnavailable as exc:
+        print(f"rem: recent sessions skipped: {exc}", file=sys.stderr)
+        context = ""
+    if agentsview_note:
+        context = agentsview_note + ("\n" + context if context else "")
+    return context
 
 
 def session_start(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
@@ -479,22 +580,16 @@ def session_start(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int
     exclude = str(session_id) if session_id else None
     index = memory_index_context(payload.get("cwd") or os.getcwd())
     # The recent-sessions list does not help recover the span just compacted.
-    if payload.get("source") == "compact" and exclude and agentsview_binary():
+    if payload.get("source") == "compact" and exclude and (atuin_binary() or agentsview_binary()):
         print(context_json("\n\n".join(filter(None, [index, compaction_note(exclude)]))), file=stdout)
         return 0
     note = staleness_note(*lazy_remote_sync())
     budget = MAX_CONTEXT_CHARS - (len(note) + 1 if note else 0)
     pins = build_pins_context(desktop_pins(), exclude, budget // 3)
     budget -= len(pins) + 1 if pins else 0
-    try:
-        context = build_context(recent_sessions(), exclude, budget)
-    except AgentsViewUnavailable as exc:
-        print(f"rem: recent sessions skipped: {exc}", file=sys.stderr)
-        context = ""
+    context = recent_context(exclude, budget, note)
     if pins:
         context = pins + ("\n" + context if context else "")
-    if note:
-        context = note + ("\n" + context if context else "")
     print(context_json("\n\n".join(filter(None, [index, context]))), file=stdout)
     return 0
 
