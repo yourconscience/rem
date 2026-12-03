@@ -47,6 +47,8 @@ func main() {
 		err = cmdInstall(args)
 	case "hook":
 		err = cmdHook(args)
+	case "threads-stats":
+		err = cmdThreadsStats(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -83,6 +85,8 @@ usage:
   rem dream --v2 [flags]            LLM dream over AgentsView transcripts, onto a vault branch
   rem migrate                       move an older vault to MEMORY.md on a rem-migrate/<date> branch
   rem sync                          commit+merge+push via guarded knowledge-sync
+  rem threads-stats [--since 30d] [--json]
+                                    Atuin thread, message and token totals by harness, model, project
   rem install                       materialize hooks/ and lib/ into $REM_HOME
   rem hook session-start            print the session-start hook command
 `)

@@ -11,6 +11,9 @@ rem dream [--apply]               v1 report over ai/; --apply collapses exact
 rem dream --v2 [flags]            LLM dream over AgentsView transcripts
 rem migrate                       move an older vault to MEMORY.md on a branch
 rem sync                          run the guarded knowledge-sync binary
+rem threads-stats [--since 30d] [--json]
+                                  Atuin thread, message and token totals by
+                                  harness, model and project (cwd basename)
 ```
 
 The vault follows the [Agent Memory Repo](https://github.com/AgentMemoryRepo/agentmemoryrepo)
