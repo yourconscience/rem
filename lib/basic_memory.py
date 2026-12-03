@@ -24,12 +24,12 @@ from typing import Any, TextIO
 
 from safety import knowledge_dir_from_environment, redact_text, truncate_redacted
 
-MAX_CONTEXT_CHARS = 6000
+MAX_CONTEXT_CHARS = 3600
 MEMORY_INDEX_MAX_BYTES = 4096
 RECENT_DAYS = 7
 RECENT_SINCE = f"{RECENT_DAYS}d"
-RECENT_LIMIT = 12
-FIRST_MESSAGE_CHARS = 200
+RECENT_LIMIT = 10
+FIRST_MESSAGE_CHARS = 120
 AGENTSVIEW_TIMEOUT_SECS = 8
 ATUIN_TIMEOUT_SECS = 5
 LAZY_SYNC_MAX_AGE_SECS = 12 * 3600
@@ -451,7 +451,7 @@ def format_pin(pin: dict[str, Any]) -> str:
 
 def build_pins_context(pins: list[dict[str, Any]], exclude_id: str | None, max_chars: int) -> str:
     header = (
-        "Pinned Claude Desktop sessions (all accounts, this Mac and AgentsView remote hosts). "
+        "Pinned Claude Desktop sessions (all accounts, this Mac). "
         "Resume with `claude --resume <cli>` in that cwd on that host; "
         "`ccd-sessions adopt --id <cli>` shows an other-account one in this Desktop account after a restart.\n"
     )
